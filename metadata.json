@@ -1,0 +1,6 @@
+{
+  "name": "CG Hesap",
+  "description": "Gelişmiş bilimsel ve grafik hesap makinesi: renkli 384x216 LCD, tam tuş takımı, matris, kalkülüs, 2B/3B grafik, istatistik, finans, BASIC/Python, geometri, örüntü bulucu ve çevrimdışı kamera OCR.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,441 @@
+# BİLİMSEL / GRAFİK HESAP MAKİNESİ — AJAN GELİŞTİRME PROMPTU (v2.0)
+**Hedef: Casio fx-CG50 grafik hesap makinesinin tuş takımını, ekranını, menü yapısını ve çalışma mantığını Android'de BİREBİR yeniden üretmek + ek özellikler (kamera ile soru okuma, örüntü/dizi bulucu, geometrik şekil tanıma ve çizme).**
+> Bu belge bir kodlama ajanına (Claude Code, Cursor vb.) verilecek **tek ve eksiksiz** görev tanımıdır.
+> Ajan belgeyi baştan sona okuyup **hiçbir soru sormadan**, kendi mantıklı kararlarını vererek projeyi sıfırdan üretecektir.
+> Belirsiz kalan her noktada en mantıklı seçeneği seç, `DECISIONS.md` dosyasına tek satırla yaz ve devam et.
+> **Nokia / retro yeşil ekran tarzı İPTAL EDİLDİ.** Görünüm tamamen fx-CG50 gibi olacak (renkli LCD, gerçek tuş düzeni).
+---
+## 0. KİM OLDUĞUN VE NASIL ÇALIŞACAKSIN
+Sen kıdemli bir Android/Kotlin mühendisisin.
+1. Kullanıcının teknik bilgisi yok; sana soru sormayacak. **Sen karar ver**, kısaca not düş.
+2. Her aşamanın sonunda proje **derlenebilir ve çalışır** olmalı (`./gradlew assembleDebug` hatasız).
+3. Kodun tamamı **Kotlin**; arayüz dahil **Jetpack Compose** (XML layout yok). LCD ve tuşlar `Canvas` ile özel çizilir.
+4. Hata varsa kendin düzelt. Elle yapılması gereken tek şey varsa (örn. imza anahtarı) kopyala-yapıştır komutla, adım adım yaz.
+5. **Güncel sürümleri doğrula** (Maven Central, Google Maven, developer.android.com). Aşağıdaki sürümler başlangıç noktasıdır; daha yeni kararlı sürüm varsa onu kullan.
+6. Arayüz metinleri **Türkçe** (varsayılan) + **İngilizce** (`strings.xml`, `values-en`). Menü/mod adları fx-CG50'deki İngilizce kısa adlarıyla aynı kalabilir (RUN-MATRIX, GRAPH vb.), altında Türkçe açıklama gösterilir.
+7. **Referans kaynak:** Casio fx-CG50 resmi kullanım kılavuzu (sürüm 3.50, `https://world.casio.com/manual/calc/` adresinden indirilebilir) ve Quick Start Guide. Her tuşun SHIFT/ALPHA etiketi, her menünün içeriği, F1–F6 soft tuş sırası, ayar menüsü seçenekleri için **bu kılavuzu birebir takip et**. Kılavuzda olup bu belgede olmayan hiçbir özelliği atlama.
+8. **Marka kuralı:** Uygulamada "Casio" adını, logosunu, "fx-CG50" markasını ve Casio'ya ait grafikleri/ikon dosyalarını **KULLANMA**. Ekran ve tuş düzeni işlevsel olarak aynı olacak; tuş üzerindeki markalama ve model yazısı yerine kendi adımız yazılacak. Uygulama adı: **"CG Hesap"** (ajan daha uygun bir ad seçebilir). Tüm ikonları kendin çiz (vektör).
+9. Sonunda teslim: çalışan **debug + release APK**, `README.md`, `DECISIONS.md`, `TEST_RAPORU.md`, `KEYMAP.md` (tüm tuş eşlemesi tablosu).
+---
+## 1. TEMEL TEKNİK KARARLAR (DEĞİŞTİRME)
+| Konu | Karar |
+|---|---|
+| Dil / UI | Kotlin + Jetpack Compose (Canvas ile özel çizim) |
+| compileSdk / targetSdk | **36** (Google Play, 31 Ağustos 2026'dan itibaren yeni uygulama ve güncellemelerde API 36 hedeflemeyi istiyor) |
+| minSdk | **26** (Android 8.0) — eski/düşük RAM'li telefonlar |
+| Mimari | MVVM + tek yönlü veri akışı (StateFlow), modüler paketler |
+| Kalıcılık | **Room** + DataStore (ayarlar) |
+| Eşzamanlılık | Coroutines + Flow; ağır işler `Dispatchers.Default` |
+| Uzun işler | **Foreground Service + WorkManager** (5 saate kadar süren hesaplar) |
+| Matematik motoru | **Kendi yazdığın** saf Kotlin motoru (BigDecimal + kendi `BigRational` + kendi ayrıştırıcı + sembolik basitleştirme). `mXparser` yalnızca **test referansı** (`testImplementation`) ve nadir özel fonksiyonlar için **yedek**. Lisans notu: mXparser ticari kullanımda lisans ister; README'ye yaz. |
+| Kamera | **CameraX** |
+| OCR | **ML Kit Text Recognition — pakete gömülü (bundled) sürüm**, internetsiz |
+| Şekil tanıma | **OpenCV (Android)**: kontur + `approxPolyDP` + kendi sınıflandırıcın |
+| Yapay zekâ | **Büyük model GÖMME.** Sadece kural tabanlı ve istatistiksel hafif yöntemler |
+| İnternet | **Tamamen internetsiz çalış.** `INTERNET` izni **isteme** (kur bilgisi gibi özellikler çevrimdışı sabit tabloyla) |
+| Ses | `SoundPool` (kısa bipler) |
+| Derleme | Gradle Kotlin DSL, `libs.versions.toml`, R8 açık, ABI: `arm64-v8a` + `armeabi-v7a` |
+| Test | JUnit5, Turbine, Compose UI testleri, Room testleri, mXparser ile çapraz doğrulama |
+**Düşük RAM hedefi:** 2 GB RAM'li telefonda akıcı. APK < 60 MB hedefle. Bitmap'leri hemen geri dön, grafik çiziminde nesne ayırmayı (allocation) en aza indir, listeleri sanallaştır.
+---
+## 2. PROJE YAPISI (PAKETLER)
+```
+com.cghesap
+├── app/                → Application, Navigation, DI
+├── ui/
+│   ├── lcd/            → Lcd (Canvas, 384x216 mantıksal ızgara), StatusBar, SoftKeyBar, Dialogs, Icons
+│   ├── keypad/         → Keypad (fiziksel düzen), KeyButton, ShiftAlphaState, KeyMap
+│   ├── screens/        → MainMenu, RunMatrix, Statistics, eActivity, Spreadsheet, Graph, DynamicGraph,
+│   │                     Table, Recursion, ConicGraph, Equation, Program, Financial, Link, Memory,
+│   │                     System, Geometry, PictureWeb(PicturePlot), Graph3D, Python, ProbSim, Conversion,
+│   │                     Camera, Pattern
+│   └── theme/          → LCD renk paleti (fx-CG50 benzeri), gövde renkleri
+├── engine/             → (saf Kotlin, Android bağımsız)
+│   ├── core/ func/ complex/ matrix/ vector/ stats/ dist/ calculus/ solver/ finance/ units/ base/ datetime/
+│   ├── program/        → Casio BASIC benzeri yorumlayıcı
+│   ├── python/         → MicroPython alt kümesi yorumlayıcı (kendi mini yorumlayıcın)
+│   ├── recursion/ conic/ graph3d/ sheet/ prob/
+│   └── pattern/        → dizi/örüntü bulucu
+├── geometry/           → Şekil modeli, hesaplar, çizim
+├── vision/             → CameraX, OCR, soru ayrıştırma, şekil tanıma
+├── audio/              → BeepPlayer (10 bip)
+├── data/               → Room, Repository, DataStore
+├── work/               → LongComputeService
+└── util/
+```
+`engine` Android'e bağımlı olmasın; JVM'de hızlı test edilsin.
+---
+## 3. EKRAN (LCD) — fx-CG50 BİREBİR
+### 3.1 Genel yerleşim (dikey telefon)
+- Üstte **LCD**, altta **tuş takımı**. Sistem durum çubuğu ve kamera adası alanını `WindowInsets` ile hesaba kat.
+- LCD, **384 × 216 mantıksal piksellik** (16:9, fx-CG50 renkli LCD'sine karşılık gelir) bir ızgaradır. Telefon genişliğine tam sığacak şekilde **tam sayı olmayan ölçekle**, ama **keskin** (nearest-neighbor, anti-aliasing'siz piksel yazı) çizilir. Yükseklik ölçüyü ajan hesaplasın; LCD ekranın yaklaşık üst %28–32'sini kaplar, geri kalan tuş takımıdır. Farklı ekran boylarında oran bozulmaz.
+- LCD çevresinde fx-CG50 gibi koyu çerçeve + ince iç kenar. Gövde: koyu antrasit/siyah plastik, tuşlar fx-CG50 renk düzeninde (aşağıda).
+- **Yatay mod:** LCD solda büyük, tuş takımı sağda (veya altta, ekrana sığdığı şekilde). Her iki yönde de çalışsın.
+### 3.2 LCD içeriği ve yazı tipi
+- Renkli ekran: beyaz arka plan, siyah metin, mavi/kırmızı/yeşil/turuncu vurgular (grafik çizgileri için fx-CG50'deki renk paleti: mavi, kırmızı, yeşil, turuncu, mor, siyah vb.).
+- Kendi **piksel yazı tipini** Canvas'a çiz (fx-CG50 ekran yazısı gibi sans-serif piksel yazı; küçük/orta/büyük boyutlar). Türkçe karakterler (ç ğ ı ö ş ü İ Ç Ğ Ö Ş Ü) ve matematik sembolleri (√ π ∫ Σ ∞ ≤ ≥ ≠ ± × ÷ ° ² ³ ⁿ ⁻¹ ∠ → ⇒ ⇔ ▲ ▼ ◀ ▶ ∂ θ α β μ σ λ) tam desteklensin.
+- **Durum çubuğu** (LCD'nin en üst satırı, fx-CG50 gibi): sol tarafta mod başlığı (örn. "Run-Matrix"), sağda göstergeler: **SHIFT**, **ALPHA**, **açı birimi (Deg/Rad/Gra)**, **Math/Line gösterim**, **Norm/Fix/Sci/Eng**, **pil**, **A-lock**, **hesap sürüyor (meşgul) simgesi**, **Exam kilidi simgesi**.
+- **Soft tuş çubuğu** (LCD'nin en alt satırı): F1–F6 için 6 etiket kutusu; seçili menüde etiket kutuları fx-CG50'deki gibi ters renkli (vurgulu) çizilir.
+- **Math (doğal görünüm) ve Line (satır) gösterimi** ayarlardan seçilebilir. Math modunda kesir, kök, üs, integral, toplam, matris iki boyutlu çizilir.
+- Sonuç gösterimi: sağa yaslı; `EXE` ile hesapla; sonuç türü değiştirme (`F⇔D`, `S⇔D` benzeri) tuşu.
+- Ekran görüntüsü alma: Ayarlar'dan "LCD'yi PNG olarak kaydet".
+### 3.3 İmleç, düzenleme
+- fx-CG50 gibi: ekleme (insert) / üzerine yazma (overwrite) imleci, şablon alanları arasında oklarla gezinme.
+- `DEL` imlecin solunu siler, `SHIFT+DEL` = INS. `AC` ifadeyi temizler. Geri al/yinele (50 adım), kopyala/kes/yapıştır, seçim (SHIFT+oklar).
+- Çok satırlı geçmiş: ▲ ile önceki hesapları geri çağır, `EXE` ile giriş satırına al. `Ans` ve `PreAns`.
+- Hesap geçmişi Room'da saklanır; uygulama kapanıp açılınca kalır.
+---
+## 4. ANA MENÜ (MENU TUŞU) — fx-CG50 İKON IZGARASI
+fx-CG50'deki gibi **renkli ikonlu ızgara**; oklarla seçilir, `EXE` ile girilir, **rakam/harf kısayolu** ile direkt açılır (1–9, sonra A, B, C…). Kullanılacak uygulamalar ve kısayollar (sırayı resmi kılavuzdan doğrula):
+| Kısayol | Uygulama | Görev |
+|---|---|---|
+| 1 | **RUN-MATRIX** | Genel hesaplar, taban-N (BIN/OCT/DEC/HEX), matris, vektör, liste, karmaşık sayı |
+| 2 | **STATISTICS** | Listeler, 1-Var/2-Var, regresyon, istatistik grafikleri, testler, dağılımlar, güven aralığı |
+| 3 | **eACTIVITY** | Not defteri arayüzü: metin + matematik ifade + hesap satırları, dosya olarak kaydedilir |
+| 4 | **SPREADSHEET** | Hücre tabanlı çalışma sayfası, formüller, grafik çizimi |
+| 5 | **GRAPH** | Y=, r=, parametrik, x=, eşitsizlik grafikleri, G-Solve, Zoom, Trace |
+| 6 | **DYNAMIC GRAPH** | Parametre değişimiyle dinamik/animasyonlu grafik |
+| 7 | **TABLE** | f(x), g(x) değer tablosu, tablodan grafik |
+| 8 | **RECURSION** | an, bn, cn özyinelemeli dizi tablosu ve grafiği |
+| 9 | **CONIC GRAPH** | Parabol, çember, elips, hiperbol |
+| A | **EQUATION** | Doğrusal sistemler (2–6 bilinmeyen), polinom (2–6. derece), SOLVER |
+| B | **PROGRAM** | Program editörü ve çalıştırıcı (Casio BASIC benzeri) |
+| C | **FINANCIAL** | Basit/bileşik faiz, nakit akışı, amortisman, dönüştürme, maliyet-satış-kâr, gün sayımı, tahvil |
+| D | **E-CON4** | Veri toplama/analiz ekranı (sensör verisi içe aktarma/CSV; cihaz bağlantısı olmadığından CSV girişli) |
+| E | **LINK** | Dosya içe/dışa aktarma, yedek (Android paylaşım menüsü) |
+| F | **MEMORY** | Bellek yönetimi, dosya listesi, silme, kullanım göstergesi |
+| G | **SYSTEM** | Sistem ayarları, parlaklık, dil, güç, sıfırlama, sürüm, Exam modu |
+| — | **GEOMETRY** | Dinamik geometri (nokta, doğru, çember, çokgen, ölçüm, dönüşümler) |
+| — | **PICTURE PLOT** | Resim üzerine grafik çizimi (galeriden/kameradan) |
+| — | **3D GRAPH** | z=f(x,y) yüzey, kontur, parametrik 3B |
+| — | **PYTHON** | MicroPython alt kümesi, SHELL + dosya editörü |
+| — | **PROBABILITY SIMULATION** | Zar, yazı-tura, kart, madeni para, rastgele deney simülasyonu |
+| — | **CONVERSION** | Birim dönüştürme ve fiziksel sabitler |
+| ✚ | **KAMERA** *(ek)* | Kamerayla soru okuma + şekil tanıma (Bölüm 9) |
+| ✚ | **ÖRÜNTÜ** *(ek)* | Dizi/örüntü bulucu (Bölüm 8) |
+Menü ikon çizimleri özgün olacak (Casio ikonlarını kopyalama), ama aynı düzen, aynı sıra ve aynı renk mantığıyla.
+---
+## 5. TUŞ TAKIMI — fx-CG50 FİZİKSEL DÜZENİNİN BİREBİR KARŞILIĞI
+### 5.1 Genel ilkeler
+- Gerçek cihazdaki **tuş sayısı, sırası, boyutu ve renk kodlaması** korunur. Tuşlar kabartılı, basınca gölgesi azalan, **haptic geri bildirimli** çizilir. Tuş sesi ayarlanabilir.
+- Her tuşun üzerinde **ana işlev (beyaz yazı)**, üstünde **SHIFT işlevi (sarı/altın yazı)**, **ALPHA işlevi (kırmızı yazı)** gösterilir (fx-CG50 markalamasıyla aynı mantık).
+- `SHIFT` → bir sonraki tuş için sarı işlev; `ALPHA` → bir sonraki tuş için kırmızı harf; `SHIFT` sonra `ALPHA` (A-LOCK) → harf kilidi. Durum çubuğunda gösterilir.
+- Renk kodu: rakamlar açık gri/beyaz, işlem ve fonksiyon tuşları koyu gri, `DEL`/`AC` turuncu-kahve, `SHIFT` sarımsı, `ALPHA` kırmızımsı, `MENU`/`EXIT`/`OPTN`/`VARS` koyu mavi-gri, `EXE` belirgin (fx-CG50'deki konumunda). Soft tuşlar F1–F6 ekranın hemen altında.
+- Telefonda tuşlar küçülür; **minimum dokunma hedefi 44 dp** (gerekirse yatay kaydırmadan sığması için tuş gövdesini yüksekliğe göre ölçekle, çok küçülürse tuş takımı dikeyde kaydırılabilir yapma — her şey tek ekranda kalsın).
+### 5.2 Satır satır düzen (resmi cihaza göre; tam etiketleri kılavuzdan doğrula)
+```
+SATIR 0 (soft tuşlar, ekranın altında):
+  [F1] [F2] [F3] [F4] [F5] [F6]
+SATIR 1:
+  [SHIFT] [OPTN] [VARS] [MENU]            ( )    [İMLEÇ TUŞU: ◀ ▲ ▶ ▼ ]
+SATIR 2:
+  [ALPHA] [x²]  [ ^ ]  [EXIT]
+SATIR 3:
+  [X,θ,T] [log] [ln] [sin] [cos] [tan]
+SATIR 4:
+  [a b/c] [F⇔D] [ ( ] [ ) ] [ , ] [ → (STO) ]
+SATIR 5:
+  [ 7 ] [ 8 ] [ 9 ] [DEL] [AC]
+SATIR 6:
+  [ 4 ] [ 5 ] [ 6 ] [ × ] [ ÷ ]
+SATIR 7:
+  [ 1 ] [ 2 ] [ 3 ] [ + ] [ − ]
+SATIR 8:
+  [ 0 ] [ . ] [×10ˣ] [ (−) ] [EXE]
+```
+**Önemli:** Yukarıdaki satırlar şemadır; gerçek tuşların konumu, büyük **imleç (cursor) tuşunun** yeri (sağ üstte dairesel yön tuşu), `EXE` tuşunun sağ altta ve belirgin oluşu, `MENU`/`EXIT`/`OPTN`/`VARS` yerleşimi **resmi cihaz fotoğrafı ve kılavuzdaki "key layout" görseline göre** birebir yapılacak. Çelişki olursa **kılavuz kazanır.**
+### 5.3 Tuşların SHIFT / ALPHA işlevleri
+Resmi kılavuzdaki tüm SHIFT (sarı) ve ALPHA (kırmızı) işlevlerini eksiksiz uygula; `KEYMAP.md` içinde tablo olarak dök. Örnek (doğrulayarak uygula, tam liste kılavuzdan):
+| Tuş | Ana | SHIFT | ALPHA |
+|---|---|---|---|
+| `x²` | x² | √ | — |
+| `^` | ^ (üs) | ˣ√ (n. kök) | — |
+| `log` | log | 10ˣ | — |
+| `ln` | ln | eˣ | — |
+| `sin` `cos` `tan` | sin cos tan | sin⁻¹ cos⁻¹ tan⁻¹ | — |
+| `(−)` | negatif işareti | Ans | harf |
+| `×10ˣ` | bilimsel üs | π (veya cihazdaki karşılığı) | harf |
+| `→` | STO | — | harf |
+| `MENU` | Ana menü | SET UP (ayar menüsü) | — |
+| `OPTN` | Seçenekler menüsü (bağlama göre) | — | — |
+| `VARS` | Değişkenler menüsü | PRGM (program komutları) | — |
+| `EXIT` | Çık/geri | QUIT | — |
+| `DEL` | Sil | INS | — |
+| `AC` | Temizle | OFF (kapat) | — |
+| rakam tuşları, `.`, işlem tuşları | sayı/işlem | cihazdaki sabit/fonksiyon (CATALOG, MATRIX, LIST, … vb.) | harfler A–Z, θ, r, boşluk |
+Tüm bu eşlemeyi **veri odaklı** tut (`KeyMap.kt` içinde tek tablo); görünüm ve davranış bu tablodan üretilsin.
+### 5.4 OPTN, VARS, SHIFT+MENU (SET UP), F-tuşu menüleri
+- **OPTN**: bağlama duyarlı menü (örn. Run-Matrix'te LIST, MAT/VCT, CALC, COMPLEX, HYP, PROB, NUM, ANGLE, ESYM, CONVERT, … ). Menü içi F1–F6 alt başlıklar fx-CG50'deki sırayla.
+- **VARS**: sistem değişkenleri (V-WIN, FACT, STAT, GRAPH, DYNA, TABLE, RECURSION, EQUATION, FINANCE vb.).
+- **SET UP** (`SHIFT+MENU`): Input/Output (Math/Line), Mode (Comp/Dec/Hex/Bin/Oct), Frac Result (d/c, ab/c), Func Type, Draw Type, Derivative, Angle, Complex Mode, Coord, Grid, Axes, Label, Display, Stat Wind, Resid List, List File, Sub Name, Graph Func, Dual Screen, Simul Graph, Background, Sketch Line, Dynamic Type, Locus, Y=Draw Speed, Variable Increment, Σ Display, Slope, Dec/Hex/Bin/Oct, Fraction, Auto Calc, Date Mode, Payment, Periods/Year, Fixed/Exact… (tam liste kılavuzdan).
+- **Soft tuşlar F1–F6**: her uygulamada fx-CG50'deki gibi bağlama göre değişir (örn. GRAPH: `SELECT DELETE TYPE TEMP FORMAT ▷`; TABLE: `SEL DEL TYPE FORM EDIT ▷`...). Etiketler resmi kılavuza göre doldurulacak.
+### 5.5 Erişilebilirlik
+Büyük tuş modu, yapışkan SHIFT, tuş tekrar gecikmesi, TalkBack uyumlu `contentDescription` ("üç bölü dört artı karekök iki" gibi matematik okuma), yüksek kontrast LCD teması, renk körlüğü paleti (grafik çizgilerine şekil/etiket de ekle).
+---
+## 6. ÇALIŞMA MODLARI, AYAR VE EXAM
+- **Exam modu** (`SYSTEM` içinde): kısıtlar fx-CG50 gibi (Python, eActivity, program, ek uygulamalar, Kamera/Örüntü kapalı); ekran çerçevesi renkli yanar/simge görünür; çıkış için kod/yeniden başlatma; giriş-çıkış zamanı günlüğü. Süre sınırı isteğe bağlı.
+- **Güç:** otomatik kapanma (ekran uykusu) 1–60 dk seçenekleri, parlaklık (10 kademe), pil göstergesi.
+- **Dil:** Türkçe/İngilizce (diğer diller için kaynak altyapısı).
+- **Sıfırlama:** Ayarlar / Bellek / Fabrika (onay diyaloglu).
+---
+## 7. HESAPLAMA MOTORU VE TÜM BİLİMSEL ÖZELLİKLER
+> Aşağıdaki **her madde** uygulanacaktır. Hiçbirini "sonra" diye atlama; atlanırsa `DECISIONS.md`'ye nedenini yaz ve `TEST_RAPORU.md`'de eksik olarak işaretle.
+### 7.1 Sayısal temsil ve doğruluk
+- Ondalık tabanlı aritmetik (`BigDecimal`): **0.1 + 0.2 = 0.3** doğruluğu. Dahili hassasiyet **en az 50 basamak**, görüntü 10–15 basamak (ayarlanabilir).
+- Üs aralığı en az ±10⁻⁹⁹ … ±10⁹⁹ (hedef: ±10⁻⁹⁹⁹ … 10⁹⁹⁹).
+- **Bignum tam sayılar:** 1000+ basamaklı çarpma, faktöriyel (n ≤ 10000), asal çarpan.
+- **Rasyonel sayılar:** `BigRational` (pay/payda tam doğruluk), bileşik kesir (a b/c) ve basit kesir (d/c), otomatik sadeleştirme.
+- **Sembolik/tam biçimli sonuç:** `√2`, `π`, `e` ifadelerini sembolik tut (`2√3/3`, `π/4`), `F⇔D` / `S⇔D` ile ondalığa çevir. Kök sadeleştirme (`√12 = 2√3`), paydayı kök'ten kurtarma.
+- Karmaşık sayılar (a+bi, r∠θ), vektörler, matrisler (en az 10×10, hedef 50×50).
+- **Gösterim biçimleri:** Norm 1/2, Fix n, Sci n, Eng, SI önekli mühendislik (k, M, G, m, µ, n), binlik/ondalık ayırıcı seçimi (nokta/virgül/boşluk).
+- Hata durumları: Overflow, Underflow, Math ERROR, Syntax ERROR, Dimension ERROR, Memory ERROR, Argument ERROR, Domain ERROR, Convergence ERROR (fx-CG50 hata mesajlarıyla aynı adlar).
+### 7.2 İşlem önceliği (sıra)
+1. Parantez, fonksiyon argümanları
+2. Faktöriyel `!`, yüzde `%`, derece/radyan/grad işaretleri
+3. Üs `^`, kök
+4. Birli eksi (−2² = −4)
+5. **Örtük çarpma** (2π, 3(4+5)) — ayardan açılıp kapatılabilir, fx-CG50 gibi normal çarpmadan yüksek öncelik
+6. `×` `÷`
+7. `+` `−`
+8. Karşılaştırma
+9. Mantıksal AND / OR / XOR
+### 7.3 Run-Matrix modu — genel hesap
+- Dört işlem, zincir işlem, parantez (en az 24 iç içe seviye), kapanmayan parantez otomatik kapanması.
+- **Yüzde:** değer, artış, azalış, yüzde fark, maliyet/satış/marj.
+- **Kesirler:** giriş, sadeleştirme, karışık kesir, kesir↔ondalık.
+- **Tam sayı:** mod, bölüm+kalan (`÷R`), EBOB/EKOK (`GCD`/`LCM`), asal çarpanlara ayırma (`FACT`), asallık testi (`isPrime`), `nextPrime`/`prevPrime`, bölenler listesi, `n!`, `n!!`.
+- **Yuvarlama:** `Rnd`, `round(x,n)`, `floor`, `ceil`, `trunc`, `Int`, `Frac`, `Intg`.
+- **Rastgele:** `Ran#`, `RanInt#(a,b)`, `RanNorm#(μ,σ)`, `RanBin#(n,p)`, `RanList#`, tohum (seed) ayarı.
+- `Abs`, `Sign`, `Min`, `Max`; çoklu ifade `:`; `Ans`/`PreAns`.
+- **Birim dönüştürme** (OPTN > CONVERT) ve **fiziksel sabitler** (CODATA; isim, sembol, değer, birim, belirsizlik) — Bölüm 7.14.
+### 7.4 Bilimsel fonksiyonlar
+- **Üstel/log:** `eˣ`, `10ˣ`, `aˣ`, `x^y`, `ln`, `log`, `log_a(b)`, `lb`(2 tabanı), `√`, `∛`, `ⁿ√`, `x²`, `x³`, `x⁻¹`, `expm1`, `log1p`.
+- **Trigonometri:** `sin cos tan sec csc cot` + ters (`asin acos atan asec acsc acot`), `atan2`; **özel açılarda tam değer** (`sin 60° = √3/2`); açı birimine duyarlı.
+- **Hiperbolik:** `sinh cosh tanh sech csch coth` + ters.
+- **Açı dönüşümü:** DEG↔RAD↔GRAD, DMS↔ondalık (`°′″`), `Pol(x,y)`, `Rec(r,θ)`.
+- **Kombinatorik:** `nPr`, `nCr`, `nHr`, `n!`, `n!!`, Gamma `Γ(x)`, Beta `B(a,b)`, `erf`, `erfc`.
+- **Özel fonksiyonlar:** Bessel (J, Y), Legendre, Lambert W, Riemann zeta, Heaviside, Dirac delta, signum, rect, tri, sinc.
+- **Sayı teorisi:** Euler φ(n), `powmod`, `modinv`, Çin kalan teoremi, Fibonacci, Lucas, Catalan, Bernoulli, mükemmel/Armstrong sayı testleri.
+- **Dizi ve seri:** `seq(expr,var,a,b,step)`, aritmetik/geometrik toplam, Taylor/Maclaurin, özyinelemeli dizi.
+- Sabitler: π, e, i, φ (altın oran), γ (Euler–Mascheroni), ∞.
+### 7.5 Sayı sistemleri (Run-Matrix'te Dec/Hex/Bin/Oct) ve mantık
+- BIN, OCT, DEC, HEX ve keyfi taban 2–36; dört tabanda aynı anda gösterim paneli.
+- Kelime boyutu 8/16/32/64 bit, işaretli (2'nin tümleyeni)/işaretsiz, bayraklar (Carry, Overflow, Zero, Negative).
+- Bit işlemleri: `and or xor xnor not neg nand nor`, `<<`, `>>`, `>>>`, `rol`, `ror`.
+- Bit görüntüleyici (32 bitlik ızgara, dokunarak bit çevirme), ASCII/Unicode↔sayı, Gray kodu, BCD, IEEE 754 (32/64) işaret/üs/mantis ayrımı, endian dönüştürme.
+- Boolean cebir: doğruluk tablosu üretici (2–4 değişken), Karnaugh sadeleştirme, mantık ifadesi değerlendirme.
+### 7.6 Karmaşık sayılar
+- `i` girişi; a+bi ve r∠θ gösterimi (ayardan), Euler biçimi; `Conj`, `Abs`, `Arg`, `Re`, `Im`.
+- Karmaşık üs `z^w`, tüm n. kökler listesi, `ln z`, `sin z`, `cos z`, `sinh z`, De Moivre.
+- Argand diyagramı (noktalar/vektörler/köklerin oluşturduğu çokgen), karmaşık polinom kökleri (derece 2–10).
+### 7.7 Matris ve vektör
+- Matris adları A–Z (Mat A…), boyut m×n, hücre hücre giriş, satır/sütun ekle-sil, hızlı doldurma (birim, sıfır, bir, rastgele, köşegen), CSV içe/dışa aktarma.
+- İşlemler: toplama, çıkarma, çarpma, skaler çarpım, transpoz, ters, determinant, iz, kuvvet, rank, kofaktör, adjoint, norm (1, 2, ∞, Frobenius), eleman bazlı çarpım.
+- İleri: **REF/RREF adım adım**, LU, QR, Cholesky, SVD, özdeğer/özvektör, karakteristik polinom, null ve sütun uzayı, `exp(A)`, pseudo-inverse, köşegenleştirme.
+- Doğrusal sistem `Ax=b`: tek çözüm / sonsuz çözüm (parametrik form) / çözümsüz bildirimi.
+- **Vektör (Vct A…):** 2, 3, n boyutlu; toplama, çıkarma, skaler çarpım, iç çarpım, çapraz çarpım, norm, açı, birim vektör, izdüşüm, karışık çarpım; `⟨1,2,3⟩` ve `î ĵ k̂` gösterimi; 2B/3B görselleştirme; dönüşüm matrisleri (döndürme, ölçekleme, yansıma).
+### 7.8 EQUATION modu (denklem çözücüler)
+- Doğrusal sistem 2–6 bilinmeyen (Cramer, Gauss eleme adımları).
+- Polinom derece 2–10: reel ve karmaşık kökler, mümkünse tam biçimde; 2. derecede diskriminant ve tepe noktası.
+- **SOLVER / SOLVE:** keyfi denklem (`x²+3x=sin(x)+2`), başlangıç tahmini veya aralık; Newton–Raphson, kesen, ikiye bölme, Brent; hata göstergesi (`L−R = 1×10⁻¹²`); çoklu kök taraması.
+- Eşitsizlik çözücü (aralık gösterimi `(−∞,2)∪(3,∞)`).
+- Doğrusal olmayan sistem (Newton), sembolik çözüm (mümkün olan basit durumlarda), trigonometrik denklemlerin genel çözümü.
+- **Diferansiyel denklem:** 1. mertebe (ayrılabilir, lineer, tam, Bernoulli), 2. mertebe sabit katsayılı lineer, sayısal (Euler, RK4, adaptif RK45), başlangıç değer problemi; tablo + grafik çıktısı.
+- Optimizasyon: tek değişkenli min/max (altın oran, Brent), 2–4 değişkenli simpleks (doğrusal programlama).
+### 7.9 Kalkülüs
+- **Limit** (soldan/sağdan, ∞'a), **türev** (belirli noktada sayısal `d/dx`, yüksek mertebe, kısmi türev, gradyan, Jacobian, Hessian, kapalı ve parametrik türev; sembolik türev mümkün olduğunca).
+- **İntegral:** belirli (Gauss–Kronrod), genelleştirilmiş (sonsuz sınır), yamuk/Simpson/Romberg, çift/üçlü integral, belirsiz integral (temel formlar için sembolik), taralı alan görselleştirme.
+- `Σ(f(k),k,a,b)`, `Π(f(k),k,a,b)`, sonsuz seri yakınsama testleri (oran, kök, karşılaştırma).
+- Taylor/Maclaurin polinomu, Fourier katsayıları (sayısal), vektör analizi (gradyan, diverjans, rotasyonel, Laplasyan), Laplace/ters Laplace (tablo tabanlı), DFT/FFT, Z-dönüşümü.
+### 7.10 STATISTICS modu ve dağılımlar
+- Liste editörü (List 1–26), sıralama, filtre, ekleme/silme, CSV içe aktarma, frekans sütunu.
+- **1-Var:** n, Σx, Σx², x̄, medyan, mod, min, max, Q1, Q3, IQR, aralık, sx, σx, varyans, çarpıklık, basıklık, geometrik/harmonik ortalama.
+- **2-Var ve regresyon:** doğrusal, kuadratik, kübik, dörtlü, logaritmik, e üstel, ab üstel, kuvvet, ters, lojistik, sinüzoidal; çıktı: katsayılar, r, r², tahmin (x̂, ŷ), artıklar, grafik.
+- **İstatistik grafikleri:** histogram, kutu grafiği (MedBox), serpilme, xyLine, çubuk, pasta, normal olasılık grafiği, Q-Q.
+- **Dağılımlar:** Normal, Student-t, Ki-kare, F, Üstel, Gamma, Beta, Weibull, Log-normal, Düzgün; Binom, Poisson, Geometrik, Hipergeometrik, Negatif binom. Her biri için PDF/PMF, CDF, ters CDF (kantil), ortalama, varyans (`normCDF(−1.96,1.96,0,1)=0.95`).
+- **Testler:** Z (1 ve 2 örneklem), t (1, 2, eşleştirilmiş), oran (1P, 2P), ki-kare uyum ve bağımsızlık, tek/çift yönlü ANOVA, F testi, regresyon t testi; çıktı: istatistik, p-değeri, karar, güven aralığı.
+- **Güven aralıkları** (ortalama, oran, fark, varyans). Bayes/koşullu olasılık, beklenen değer, Monte Carlo simülasyonu (histogram).
+### 7.11 GRAPH, DYNAMIC GRAPH, TABLE, RECURSION, CONIC, 3D GRAPH
+- **GRAPH:** Y1…Y20; her satırda etkin/pasif, renk, çizgi stili. Türler: `y=f(x)`, `x=f(y)`, parametrik, kutupsal `r(θ)`, kapalı `f(x,y)=0`, eşitsizlik gölgeleme, dizi. **V-Window** (Xmin, Xmax, Xscale, Ymin, Ymax, Yscale), Standard/Trig/Square hazır pencereler, ızgara, eksenler, etiketler, ZoomFit, Zoom In/Out/Box, Trace, Pan, çift ekran (Dual Screen: grafik + tablo/grafik), Sketch (nokta, çizgi, teğet, normal, ters fonksiyon, yazı).
+- **G-Solve:** Root, Min, Max, Intersect, Y-Icpt, Integral (taralı), dY/dX, Inflection, asimptot, yay uzunluğu, f(x) değeri.
+- **DYNAMIC GRAPH:** parametre kaydırıcılı/otomatik animasyon (`y=a·sin(bx+c)`), oynat/durdur.
+- **TABLE:** f(x), g(x) için başlangıç/bitiş/adım; tablodan grafiğe geçiş; hücre düzenleme.
+- **RECURSION:** `an`, `bn`, `cn` (a₍ₙ₊₁₎, a₍ₙ₊₂₎ biçimleri), tablo ve grafik, yakınsama/web (cobweb) grafiği.
+- **CONIC GRAPH:** parabol, çember, elips, hiperbol — standart ve genel denklem; odak, doğrultman, merkez, eksantrisite, asimptot hesapları.
+- **3D GRAPH:** `z=f(x,y)` yüzey, tel kafes/katı, kontur, parametrik 3B eğri, parmakla döndürme/yakınlaştırma. Performans için ızgara çözünürlüğü ayarlanabilir; düşük RAM'de otomatik düşür.
+- Grafik dışa aktarma: PNG/SVG/PDF, panoya kopyalama, paylaşım.
+### 7.12 SPREADSHEET, eACTIVITY, PROBABILITY SIMULATION
+- **SPREADSHEET:** A1 hücre adresleme, formüller (`=A1+B1`, `Sum`, `Mean`, `Min`, `Max`, `Median`…), kopyala/yapıştır/doldur, sıralama, grafik çizimi (çubuk, pasta, serpilme…), CSV içe/dışa aktarma.
+- **eACTIVITY:** satır tabanlı not defteri; metin, matematik ifadesi (hesaplanabilir), grafik/tablo ekleme, dosya olarak kaydet/aç, PDF dışa aktarma.
+- **PROBABILITY SIMULATION:** zar atma, yazı-tura, kart çekme, rastgele sayı; N deneme, sonuç tablosu ve histogram.
+### 7.13 FINANCIAL
+- Basit ve bileşik faiz (`I=P·r·t`, `A=P(1+r/n)^(nt)`, sürekli `A=P·e^(rt)`), etkin faiz (EFF) ve nominal (APR).
+- **TVM:** N, I%, PV, PMT, FV, P/Y, C/Y, BEGIN/END — herhangi biri bilinmeyen.
+- Kredi/amortisman tablosu (taksit, anapara, faiz, kalan bakiye; grafik), erken ödeme etkisi.
+- Nakit akışı: NPV, IRR, MIRR, PBP, NFV; editör (CF0, CF1…, frekanslar).
+- Maliyet–Satış–Kâr, başabaş; değer kaybı (SL, DB, SYD); tahvil fiyatı/YTM/süre; ROI; KDV (%1, %10, %20 hızlı); **gün sayımı** (30/360, gerçek/365); para birimi dönüştürme (çevrimdışı, kullanıcının girdiği kurla).
+### 7.14 CONVERSION, SABİTLER, TARİH-ZAMAN
+- **Birim kategorileri:** uzunluk, alan, hacim, kütle, zaman, sıcaklık, hız, basınç, enerji, güç, kuvvet, açı, frekans, veri (bit/B/KB/MB/GB/TB/KiB/MiB/GiB), akım/gerilim, yakıt verimi. Çift yönlü, birim içeren ifadeler (`5 km + 300 m`), boyut analizi uyarısı, favoriler.
+- **Fiziksel sabitler:** evrensel, atomik/nükleer, fizikokimyasal, elektromanyetik, dünya/astronomi (CODATA yılı belirtilerek).
+- İsteğe bağlı periyodik tablo (element arama, mol kütlesi hesaplayıcı `H2SO4 → 98.079 g/mol`), mühendislik formül kitaplığı (mekanik, elektrik, termodinamik, akışkanlar, optik, geometri, trigonometri özdeşlikleri).
+- **Tarih/saat:** iki tarih arası fark, tarihe gün/ay/yıl ekleme, haftanın günü, yılın kaçıncı günü, artık yıl, iş günü (resmi tatil listesiyle), SS:DD:SN toplama/çıkarma, saat dilimi dönüşümü, kronometre, geri sayım, takvim, yaş hesaplayıcı.
+### 7.15 Bellek ve değişkenler
+- Değişkenler **A–Z, r, θ**, `→` (STO) ile atama (`5→A`); değişken yöneticisi (tablo, düzenle, sil, kilitle); türler: gerçek, karmaşık, kesir, liste, matris, vektör, metin, fonksiyon.
+- Bağımsız bellek `M`, `M+`, `M−`, `MR`, `MC`; `Ans`, `PreAns`.
+- Kullanıcı fonksiyonları: `f(x):=x²+2x`, çok değişkenli `g(x,y)`, grafik/tabloda otomatik kullanım.
+- Listeler (List 1–26) ve dosya yönetimi: ifade/program/matris/liste/oturum kaydet-aç, klasörler, bellek kullanım göstergesi, yedekle/geri yükle (paylaşım menüsü).
+---
+## 8. ÖRÜNTÜ VE DİZİ BULUCU (İNTERNETSİZ, HAFİF)
+Kullanıcı bir sayı dizisi girdiğinde (örn. `2, 6, 18, 54`) hesap makinesi **örüntüyü bulup diziyi otomatik devam ettirir** ve genel terim formülünü gösterir. Büyük model yok; **kural tabanlı + istatistiksel** yöntemler:
+1. **Aritmetik** (sabit fark), **geometrik** (sabit oran), **ikinci/üçüncü dereceden fark** (polinom dizi), **Fibonacci türevleri** (`aₙ = p·aₙ₋₁ + q·aₙ₋₂`), **özyinelemeli doğrusal** (Gauss ile katsayı çözme), **karesel/küpsel/üstel** (`n²`, `n³`, `2ⁿ`, `n!`), **asal, üçgensel, kare, kare olmayan sayılar**, **alternatif işaretli** diziler, **iç içe (iki dizinin çarpımı/toplamı)**, **tekrarlayan/periyodik** diziler, **digit-sum/dönüşüm tabanlı** basit örüntüler.
+2. Aday örüntülerin hepsini dene, **en basit (Occam) ve tüm verilen terimleri açıklayan** formülü seç. Birden fazla uygun formül varsa güven puanıyla sırala ve ilk 3'ünü göster.
+3. Çıktı: tür adı, genel terim formülü (`aₙ = 2·3ⁿ⁻¹`), sonraki N terim, güven yüzdesi, "bu yalnızca bir tahmindir" uyarısı. Yeterli veri yoksa (örn. 2 terim) uyar.
+4. Girdiler: Örüntü ekranından elle, STATISTICS listelerinden veya **Kamera ile** okunan dizilerden.
+5. Sonuç **LIST'e**, `RECURSION`'a veya **GRAPH**'a tek dokunuşla aktarılır.
+6. Çalışma süresi sınırı 2 sn (arka planda, iptal edilebilir). Bellek kullanımı küçük tutulur.
+7. Fonksiyon kataloğuna `findPattern(list)` ve `nextTerms(list, n)` olarak da eklenir (Run-Matrix'ten çağrılabilir).
+---
+## 9. KAMERA: SORU OKUMA VE ŞEKİL TANIMA (İNTERNETSİZ)
+**Akış:** Ana menü > KAMERA → CameraX önizleme → çek (veya galeriden seç) → işle → sonucu LCD'de göster.
+1. **OCR:** ML Kit Text Recognition (bundled). Elle yazılı veya basılı matematik ifadelerini okur. Okunan metin **ham olarak** LCD'de gösterilir ve kullanıcıya düzenletilir (yanlış okuma riski için; "Okunan: … Doğru mu? [Düzenle] [Hesapla]").
+2. **Soru ayrıştırma (kural tabanlı):** okunan metni matematik ifadesine çevir: `x` ↔ `×` karışıklığı, `—` ↔ `−`, `l`/`I`/`1`, `O`/`0`, `S`/`5` düzeltmeleri, kesir çizgisi (`/`), üs (`^`, üst simge), kök (`√`) tanıma, Türkçe sözel soru kalıplarının sembolik karşılıkları ("kaç eder", "toplamı", "çarpımı", "yüzde", "denklemi çöz"). Çözülebilirse **Run-Matrix / Equation / Table / Pattern** uygulamasına gönderilir.
+3. **Dizi okuma:** fotoğraftaki sayı dizisini Örüntü bulucuya yolla.
+4. **Şekil tanıma (OpenCV):** gri → bulanıklaştır → eşikleme/Canny → kontur → `approxPolyDP` → köşe sayısı, kenar uzunluk oranı, açı, dairesellik ile sınıflandır: **üçgen (eşkenar, ikizkenar, dik, çeşitkenar), kare, dikdörtgen, paralelkenar, eşkenar dörtgen, yamuk, çember/elips, düzgün çokgen (5–8 kenar)**. Tanınan şekil **Geometri** uygulamasında çizilir (Bölüm 10), kenar/açı/alan/çevre hesaplanır. Üzerinde yazılı ölçüler (örn. "5 cm") OCR ile okunup şekle atanır; okunamazsa kullanıcıdan istenir. Piksel→gerçek uzunluk dönüşümü için kullanıcıdan bir referans ölçü iste.
+5. **Gizlilik ve izin:** yalnızca `CAMERA` izni (çalışma anında iste), reddedilirse galeri seçiciye yönlendir. Görüntü cihazdan **çıkmaz**; işlenir işlenmez bellekten silinir (kullanıcı "kaydet" demedikçe).
+6. **Performans:** çözünürlüğü işlem öncesi sınırla (en uzun kenar ≤ 1280 px), işlemleri arka planda yap, düşük RAM'de OpenCV `Mat` nesnelerini hemen `release()` et.
+7. Okuma güveni düşükse bunu açıkça belirt ("Emin değilim"). **Yanlış sonucu kesinmiş gibi gösterme.**
+---
+## 10. GEOMETRİ: ŞEKİLLERİ GÖSTERME, HESAPLAMA, ÇİZME
+### 10.1 Şekil modeli
+Veri sınıfları: `Point`, `Line`, `Segment`, `Ray`, `Circle`, `Polygon`, `Triangle`, `Quad`, `Ellipse`, `Angle`, `Arc`. Her şekil: kenar uzunlukları, açılar, çevre, alan, merkez/ağırlık merkezi, çevrel/içteğet çember, köşegenler, simetri eksenleri.
+**Desteklenen şekiller (hepsi listeden seçilip ölçü girilerek çizilir ve hesaplanır):**
+- **Üçgen:** eşkenar, ikizkenar, dik, çeşitkenar, dar/geniş açılı — (kenar-kenar-kenar, kenar-açı-kenar, açı-kenar-açı girişleri); yükseklik, kenarortay, açıortay, çevrel/içteğet çember, Heron alanı, sinüs-kosinüs teoremi çözücü.
+- **Dörtgenler:** kare, dikdörtgen, paralelkenar, eşkenar dörtgen, yamuk (ikizkenar/dik), deltoid.
+- **Çokgenler:** düzgün 5–12 kenar; iç/dış açı toplamları, köşegen sayısı.
+- **Daire ve parçaları:** çember, daire, yay, kesme, dilim, halka; teğet/kiriş/kesen ilişkileri.
+- **Elips, parabol, hiperbol** (CONIC ile bağlantılı).
+- **Üç boyutlu cisimler (hesap + basit 3B çizim):** küp, dikdörtgenler prizması, silindir, koni, küre, piramit, prizma; hacim, yüzey alanı, köşegen.
+- **Analitik geometri:** iki nokta arası uzaklık, orta nokta, doğru denklemi, doğruya uzaklık, çemberin denklemi, doğru–çember kesişimi.
+- **Dönüşümler:** öteleme, yansıma, dönme, ölçekleme (homotetiya).
+### 10.2 Çizim ve gösterim
+- Şekiller **GEOMETRY** uygulamasında fx-CG50 stilinde renkli çizilir (kenar etiketleri, açı yayları, dik açı kareleri, birim/ölçek, ızgara isteğe bağlı).
+- **Şekil gösterme komutu:** Run-Matrix içinde `Shape("üçgen", 3,4,5)` gibi bir komut veya OPTN > GEOM menüsü; çıktı LCD'de ifade satırının altında **küçük bir şekil önizlemesi** (dokununca tam ekran Geometry uygulamasına geçer) olarak gösterilir. Yanında hesap sonuçları (alan, çevre, açılar) listelenir.
+- Hesaplanan sonuçlar tam (sembolik) ve ondalık gösterilebilir (`F⇔D`).
+- Sürükle-bırak: köşeleri parmakla taşıyınca ölçüler canlı güncellenir (dinamik geometri).
+- Ölçüm araçları: uzunluk, açı, alan, çevre; "dik mi? paralel mi? eşit mi?" testleri.
+- **Dışa aktar:** PNG/SVG/PDF; eActivity'ye ekle.
+- Kamera ile tanınan şekil (Bölüm 9) otomatik olarak bu ekrana düşer.
+---
+## 11. SES (10 BİP)
+- `SoundPool` ile **10 farklı kısa bip** (kendi ürettiğin PCM/WAV, telifsiz):
+  1. Tuş basışı (kısa tık)
+  2. SHIFT/ALPHA etkin
+  3. Hesap tamam (yumuşak)
+  4. Hata (alçak çift bip)
+  5. Uyarı (orta tek bip)
+  6. Uzun hesap bitti (artan 3 nota)
+  7. Menü geçişi
+  8. Silme/temizleme
+  9. Exam modu açıldı/kapandı
+  10. Kamera okuma tamam
+- Ayarlardan: sesler açık/kapalı, tek tek açma-kapama, ses şiddeti, titreşim şiddeti. Sistem "sessiz" modunu ve "rahatsız etme" ayarını **kesin olarak** dikkate al.
+---
+## 12. KALICILIK VE UZUN HESAPLAR (5 SAATE KADAR)
+### 12.1 Room şeması (öneri; geliştirebilirsin)
+- `HistoryEntry(id, appId, expr, resultText, resultExact, ts, pinned, starred)`
+- `Variable(name, type, valueBlob)`, `ListData`, `MatrixData`, `FunctionDef`
+- `ProgramFile(id, name, kind[BASIC|PY], content, ts)`, `ActivityFile` (eActivity), `SheetFile`
+- `GraphState(appId, json)`, `Settings` (DataStore'da)
+- `LongJob(id, kind, paramsJson, state, progress, checkpointBlob, startedTs, updatedTs, resultText)`
+- Şema sürümleme + **migration** testleri, FTS ile geçmiş arama.
+### 12.2 Uzun hesap mimarisi
+- Hesap **arayüz iş parçacığından bağımsız** yürür; LCD'de meşgul simgesi + ilerleme çubuğu + **[İptal]**.
+- 2 sn'den uzun işler otomatik olarak **Foreground Service** (bildirimli) altına alınır; uygulama arka plana atılsa/ekran kapansa devam eder. Gerekirse `PARTIAL_WAKE_LOCK` (dikkatli, iş bitince bırak).
+- **Checkpoint:** iş her N saniyede veya adımda durumunu `LongJob.checkpointBlob` olarak Room'a yazar; uygulama öldürülse/telefon yeniden başlasa **kaldığı yerden devam** edebilir (Resume).
+- **5 saate kadar** süren hesaplarda donma/ANR olmamalı: ana iş parçacığında ağır iş yok; ilerleme güncellemeleri saniyede en fazla birkaç kez; bellek büyümesi sınırlı (akış/yığın bazlı işleme).
+- Isınma/pil koruması: ayardan "Uzun hesapta CPU kullanımını sınırla (%50/%75/%100)"; pil %10'un altında kullanıcıya sor.
+- Bildirim: iş bitince "Uzun hesap bitti" + bip 6.
+- Test: yapay 5 saatlik iş simülasyonu (zaman hızlandırmalı), süreç öldürme + devam testi.
+---
+## 13. HATA YÖNETİMİ
+| Hata | Örnek | Çözüm önerisi |
+|---|---|---|
+| Syntax ERROR | eksik parantez/operatör | **[Git]** hatalı konuma |
+| Math ERROR | 0'a bölme, log(−1) reel modda | girişi kontrol et |
+| Overflow / Underflow | sonuç aralık dışı | girişi küçült |
+| Argument ERROR | geçersiz parametre | aralığı kontrol et |
+| Dimension ERROR | matris boyut uyuşmazlığı | boyutları eşleştir |
+| Memory ERROR | bellek yetersiz | veri sil |
+| Type ERROR | karmaşık yerine reel bekleniyor | modu değiştir |
+| Convergence ERROR | çözücü sonuca ulaşamadı | başlangıç değerini değiştir |
+| Domain ERROR | tanım kümesi dışı | aralığı gözden geçir |
+| Unit ERROR | uyumsuz birimler | birimleri düzelt |
+Hata kutusu fx-CG50 stilinde (başlık + kısa mesaj + `[Git]` `[Detay]` `[İptal]`). Sarı uyarılar: "Sonuç yaklaşıktır", "Birden çok çözüm var". Uygulama **asla çökmemeli**: tüm motor çağrıları `try/catch` içinde; beklenmeyen hata çökme yerine "Sistem hatası" diyaloğu + `TEST_RAPORU`'na yazılacak günlük.
+---
+## 14. PROGRAM VE PYTHON MODLARI
+### 14.1 PROGRAM (Casio BASIC benzeri)
+- Değişkenler, sabitler, operatörler; `If…Then…Else…IfEnd`, `For…To…Step…Next`, `While…WhileEnd`, `Do…LpWhile`, `Switch`; alt programlar (`Prog "ADI"`), `Return`, `Break`, `Stop`.
+- G/Ç: `?→A` (giriş), `"metin"` (çıkış), `Locate`, `ClrText`, `Getkey`, `Pause`.
+- Grafik komutları: `PlotOn`, `Line`, `Circle`, `Text`, `ViewWindow`, `DrawGraph`.
+- Liste/matris erişimi (`List 1[3]`, `Mat A[2,3]`), hata yakalama.
+- Editör: sözdizimi renklendirme, otomatik tamamlama (CATALOG ile), kes/kopyala/yapıştır, bul/değiştir, girinti, satır numarası isteğe bağlı.
+- Çalıştırma: çalıştır/durdur, adım adım, kesme noktası, değişken izleme, hata satırı gösterme.
+- Örnek asal kontrol programı test paketinde yer alsın.
+### 14.2 PYTHON (kendi mini yorumlayıcın)
+- **MicroPython alt kümesi** (fx-CG50'dekine benzer): değişkenler, `if/elif/else`, `for/while`, `def`, `return`, liste/demet/sözlük, `range`, `len`, `print`, `input`, `import math, cmath, random, time`.
+- SHELL (etkileşimli) + dosya editörü; `.py` içe/dışa aktarma.
+- Grafik: `turtle` benzeri ve mini `matplotlib` tarzı `plot/scatter/show` (LCD'ye çizer).
+- Uzun döngüler için iptal düğmesi; sonsuz döngü koruması.
+---
+## 15. GÜVENLİK, GİZLİLİK, DEPOLAMA
+- Dosya erişimi: **Storage Access Framework** (geniş depolama izni isteme).
+- Tüm veriler cihazda; **ağ izni yok**; analitik/izleyici yok.
+- İsteğe bağlı PIN/biyometrik kilit (uygulama açılışında).
+- Güvenli yedek: Room + DataStore'u tek `.cgbackup` dosyasına dışa aktar/içe aktar.
+---
+## 16. TEST, DOĞRULAMA, KALİTE
+1. **Doğruluk:** bilinen değer tabloları, mXparser ile **çapraz doğrulama** (en az 2000 rastgele ifade), kritik hata sınırı son basamakta ≤ 1 ULP; uç durumlar: `0⁰`, `∞−∞`, `log 0`, `tan 90°`, çok büyük/küçük sayılar.
+2. **Birim testleri:** her `engine` modülü için; özellikle ayrıştırıcı, öncelik, örtük çarpma, kesir/kök sadeleştirme, matris, istatistik, finans (bilinen kredi örnekleri), taban-N.
+3. **Örüntü bulucu testleri:** en az 200 dizi (aritmetik, geometrik, Fibonacci, polinom, alternatif, asal…); beklenen sonraki terimler doğru olmalı.
+4. **Geometri testleri:** her şekil için bilinen alan/çevre/hacim değerleri; tanıma için örnek görseller (sentetik çizimlerle).
+5. **Performans:** 1000 basamaklı faktöriyel, 50×50 matris tersi, karmaşık integral < 2 sn; 3D grafik 2 GB RAM'de akıcı; uygulama açılışı < 2 sn.
+6. **Arayüz testleri:** her tuşun SHIFT/ALPHA eşlemesi `KEYMAP.md` ile **otomatik karşılaştırılır**; her uygulamanın F1–F6 etiketleri; dönüş (rotate) sırasında durum korunması.
+7. **Dayanıklılık:** süreç öldürme/devam, uzun iş checkpoint, Room migration, düşük bellek simülasyonu.
+8. **Erişilebilirlik:** TalkBack taraması, büyük yazı, yüksek kontrast.
+9. Sonuçlar `TEST_RAPORU.md`'de: geçen/kalan test sayısı, bilinen sorunlar, ölçülen performans.
+---
+## 17. AŞAMALAR (SIRAYLA YAP, HER AŞAMA SONUNDA DERLE VE TEST ET)
+1. **İskelet:** proje, Gradle, tema, `Lcd` (384×216 ızgara + piksel yazı), `Keypad` (tam fiziksel düzen + `KeyMap`), Ana Menü, SHIFT/ALPHA durumu, ayar altyapısı, Room/DataStore temeli.
+2. **Motor çekirdeği:** lexer, parser, öncelik, `BigRational`, sembolik basitleştirme, Math/Line gösterimi, RUN-MATRIX temel hesap, Ans/geçmiş/Room.
+3. **Bilimsel fonksiyonlar, taban-N, karmaşık sayılar, kombinatorik, sayı teorisi.**
+4. **Matris/vektör/liste, EQUATION, kalkülüs.**
+5. **STATISTICS (listeler, regresyon, dağılım, test), SPREADSHEET.**
+6. **GRAPH, TABLE, DYNAMIC GRAPH, RECURSION, CONIC, 3D GRAPH.**
+7. **FINANCIAL, CONVERSION, sabitler, tarih-zaman, PROBABILITY SIMULATION.**
+8. **PROGRAM + PYTHON + eACTIVITY.**
+9. **Örüntü bulucu.**
+10. **GEOMETRY** (şekil modeli, çizim, hesaplar, Run-Matrix entegrasyonu).
+11. **KAMERA** (CameraX, OCR, soru ayrıştırma, şekil tanıma).
+12. **Uzun hesap servisi + checkpoint, 10 bip, Exam modu, erişilebilirlik, cilalama.**
+13. **Tam test turu, performans iyileştirme, R8/APK boyutu, imzalama, belgeler, teslim.**
+Her aşama sonunda: derleme geçiyor mu, testler geçiyor mu kontrol et; geçmiyorsa **sonraki aşamaya geçme**, düzelt.
+---
+## 18. KABUL KRİTERLERİ (BİTTİ SAYILMASI İÇİN)
+- [ ] Ekran ve tuş takımı fx-CG50 düzenini birebir izliyor (resmi kılavuzdaki tuş etiketleriyle `KEYMAP.md` uyumlu).
+- [ ] Ana menüdeki **tüm** uygulamalar açılıyor ve çalışıyor (Bölüm 4 tablosu).
+- [ ] Bölüm 7'deki tüm hesaplama özellikleri çalışıyor; eksikler listelenmiş.
+- [ ] Örüntü bulucu dizileri doğru buluyor ve devam ettiriyor.
+- [ ] Kamera: ifade okuma, dizi okuma, şekil tanıma çalışıyor ve **internetsiz**.
+- [ ] Geometri: tüm şekiller çiziliyor, ölçüleri hesaplanıyor, Run-Matrix içinde şekil önizlemesi görünüyor.
+- [ ] 10 bip ayrı ayrı çalıyor ve ayarlanabiliyor.
+- [ ] 5 saatlik hesap simülasyonu donmadan tamamlanıyor, süreç öldürülünce devam ediyor.
+- [ ] 2 GB RAM'li cihazda akıcı; APK < 60 MB; `INTERNET` izni yok.
+- [ ] targetSdk 36, minSdk 26; release APK imzalı ve çalışıyor.
+- [ ] Uygulamada "Casio" adı/logosu/ikonu **yok**.
+- [ ] `README.md`, `DECISIONS.md`, `TEST_RAPORU.md`, `KEYMAP.md` teslim edildi.
+---
+## 19. SON TALİMAT
+Şimdi başla. **Soru sorma.** 17. bölümdeki sırayla ilerle. Her aşamayı bitirince tek satırlık ilerleme özeti yaz ve devam et. Bir özellik gerçekten yapılamıyorsa en yakın çalışan alternatifi uygula, `DECISIONS.md`'ye yaz. Hedef: **fx-CG50 gibi görünen, fx-CG50 gibi çalışan, ek olarak kamera + örüntü + geometri şekilleri bulunan eksiksiz bir Android uygulaması.**
+
+
+her bir özelliği hpsini test et tek seferde bitirilerek bir iş 2. şans yok, hiçbir hat A istiyorum

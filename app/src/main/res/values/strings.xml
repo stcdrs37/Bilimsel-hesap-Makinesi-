@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">CG Hesap</string>
+    <string name="model_badge">CG-500 PRO</string>
+    <string name="brand_badge">CG HESAP</string>
+    <string name="main_menu_title">ANA MENÜ</string>
+    <string name="setup_title">AYARLAR (SET UP)</string>
+    <string name="exam_mode_active">SINAV MODU AKTİF</string>
+    <string name="computing_status">Hesaplanıyor…</string>
+    <string name="cancel">İptal</string>
+    <string name="goto_error">Git</string>
+    <string name="detail">Detay</string>
+    <string name="ok">Tamam</string>
+    <string name="edit">Düzenle</string>
+    <string name="calculate">Hesapla</string>
+    <string name="camera_permission_rationale">Kamerayla soru okuma ve şekil tanıma için kamera izni gerekiyor. İzin vermezseniz galeriden fotoğraf seçebilirsiniz.</string>
+    <string name="pick_from_gallery">Galeriden Seç</string>
+    <string name="long_compute_channel_name">Uzun Hesaplamalar</string>
+    <string name="long_compute_done">Uzun hesap tamamlandı</string>
+    <string name="pattern_warning">Not: Bu sonuç istatistiksel/kural tabanlı bir tahmindir.</string>
+    <string name="low_confidence_warning">Emin değilim — lütfen ifadeyi kontrol edin.</string>
+</resources>

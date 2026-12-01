@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">CG Hesap</string>
+    <string name="model_badge">CG-500 PRO</string>
+    <string name="brand_badge">CG HESAP</string>
+    <string name="main_menu_title">MAIN MENU</string>
+    <string name="setup_title">SET UP</string>
+    <string name="exam_mode_active">EXAM MODE ACTIVE</string>
+    <string name="computing_status">Computing…</string>
+    <string name="cancel">Cancel</string>
+    <string name="goto_error">Goto</string>
+    <string name="detail">Detail</string>
+    <string name="ok">OK</string>
+    <string name="edit">Edit</string>
+    <string name="calculate">Calculate</string>
+    <string name="camera_permission_rationale">Camera permission is needed for offline OCR and shape recognition. You can also pick a photo from the gallery.</string>
+    <string name="pick_from_gallery">Pick from Gallery</string>
+    <string name="long_compute_channel_name">Long Computations</string>
+    <string name="long_compute_done">Long computation finished</string>
+    <string name="pattern_warning">Note: This is a rule-based/statistical prediction.</string>
+    <string name="low_confidence_warning">Low confidence — please review the expression.</string>
+</resources>

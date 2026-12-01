@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Calculator chassis silhouette centered inside 66dp safe zone (21..87) -->
+    <path
+        android:fillColor="#2D3548"
+        android:pathData="M30,22 L78,22 Q82,22 82,26 L82,82 Q82,86 78,86 L30,86 Q26,86 26,82 L26,26 Q26,22 30,22 Z" />
+    <!-- Crisp color LCD screen -->
+    <path
+        android:fillColor="#F4F8FF"
+        android:pathData="M31,27 L77,27 L77,50 L31,50 Z" />
+    <!-- Sine wave curve on LCD (blue) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#2563EB"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M33,40 Q39,29 45,39 T57,39 T69,37 T75,33" />
+    <!-- Parabola curve on LCD (red-orange) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#EA580C"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:pathData="M34,47 Q54,28 74,47" />
+    <!-- Soft key strip -->
+    <path android:fillColor="#EAB308" android:pathData="M32,54 h7 v4 h-7 z" />
+    <path android:fillColor="#38BDF8" android:pathData="M42,54 h7 v4 h-7 z" />
+    <path android:fillColor="#A78BFA" android:pathData="M52,54 h7 v4 h-7 z" />
+    <!-- D-pad silver circle -->
+    <path
+        android:fillColor="#CBD5E1"
+        android:pathData="M71,54 A6,6 0 1,0 71,66 A6,6 0 1,0 71,54 Z" />
+    <!-- Keypad rows -->
+    <path android:fillColor="#FFFFFF" android:pathData="M32,63 h8 v6 h-8 z M43,63 h8 v6 h-8 z M54,63 h8 v6 h-8 z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M32,73 h8 v6 h-8 z M43,73 h8 v6 h-8 z M54,73 h8 v6 h-8 z" />
+    <!-- Blue EXE / AC keys -->
+    <path android:fillColor="#4C62D6" android:pathData="M65,69 h11 v10 h-11 z" />
+</vector>
